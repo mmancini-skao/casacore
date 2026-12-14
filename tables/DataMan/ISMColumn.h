@@ -200,11 +200,10 @@ class ISMColumn : public StManColumnBase {
   // (which is guaranteed by the ScalarColumn getColumnCells function).
   virtual void getScalarColumnCellsV(const RefRows& rownrs, ArrayBase& dataPtr);
 
-  // Get an array value in the given row.
   virtual void getArrayV(rownr_t rownr, ArrayBase& dataPtr);
-
-  // Put an array value in the given row.
+  virtual void getArrayColumnV(ArrayBase& dataPtr);
   virtual void putArrayV(rownr_t rownr, const ArrayBase& dataPtr);
+  virtual bool isIndirect() const { return false; }
 
   // Add (newNrrow-oldNrrow) rows to the column and initialize
   // the new rows when needed.
@@ -247,7 +246,7 @@ class ISMColumn : public StManColumnBase {
   void getValue(rownr_t rownr, void* value, bool setCache);
 
   // Put the value for this row.
-  void putValue(rownr_t rownr, const void* value);
+  void putValue(rownr_t rownr, const void* value, bool knownUnequal = false);
 
   // # Declare member variables.
   //  Pointer to the parent storage manager.
@@ -280,6 +279,8 @@ class ISMColumn : public StManColumnBase {
   Conversion::ValueFunction* readFunc_p;
   // Pointer to a compare function.
   ObjCompareFunc* compareFunc_p;
+  bool isNativeFixed_p;
+  bool lastPutValid_p;
 
  private:
   // Initialize part of the object.
@@ -315,6 +316,10 @@ class ISMColumn : public StManColumnBase {
 
   // Compare the values.
   virtual bool compareValue(const void* val1, const void* val2) const;
+  bool fastCompareEqual(const void* val1, const void* val2) const;
+  void storeLastPutValue(const void* value);
+  template <typename T>
+  void putScalarValue(rownr_t rownr, const T* value);
 
   // Handle a String in copying to/from external format.
   // <group>
@@ -328,16 +333,7 @@ class ISMColumn : public StManColumnBase {
   // </group>
 
   template <typename T>
-  void getScaCol(Vector<T>& dataPtr) {
-    rownr_t nrrow = dataPtr.nelements();
-    rownr_t rownr = 0;
-    while (rownr < nrrow) {
-      getValueGeneric<T>(rownr, &(dataPtr(rownr)));
-      for (rownr++; rownr <= endRow_p; ++rownr) {
-        dataPtr(rownr) = *(T*)lastValue_p;
-      }
-    }
-  }
+  void getScaCol(Vector<T>& dataPtr);
 
   template <typename T>
   void getScaColCells(const RefRows& rownrs, Vector<T>& values) {
@@ -397,9 +393,19 @@ class ISMColumn : public StManColumnBase {
   template <typename T>
   void putScaCol(const Vector<T>& dataPtr) {
     rownr_t nrrow = dataPtr.nelements();
+    if (nrrow == 0) return;
+    bool delV;
+    const T* in = dataPtr.getStorage(delV);
     for (rownr_t i = 0; i < nrrow; ++i) {
-      putValueGeneric(i, &(dataPtr(i)));
+      if constexpr (std::is_arithmetic_v<T>) {
+        if (i >= lastRowPut_p && lastPutValid_p && in[i] == *static_cast<const T*>(lastValue_p)) {
+          lastRowPut_p = i + 1;
+          continue;
+        }
+      }
+      putValueGeneric(i, &in[i]);
     }
+    dataPtr.freeStorage(in, delV);
   }
 };
 

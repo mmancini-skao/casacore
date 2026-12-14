@@ -35,6 +35,9 @@
 #include <casacore/casa/BasicMath/Math.h>
 #include <casacore/casa/OS/CanonicalConversion.h>
 #include <casacore/casa/OS/LECanonicalConversion.h>
+#include <algorithm>
+#include <bit>
+#include <cstring>
 
 namespace casacore {  // # NAMESPACE CASACORE - BEGIN
 
@@ -47,7 +50,9 @@ ISMColumn::ISMColumn(ISMBase* parent, int dataType, unsigned int colnr)
       startRow_p(1),
       endRow_p(0),
       lastValue_p(nullptr),
-      lastRowPut_p(0) {
+      lastRowPut_p(0),
+      isNativeFixed_p(false),
+      lastPutValid_p(false) {
   // # The increment in the column cache is always 0,
   // # because multiple rows refer to the same value.
   columnCache().setIncrement(0);
@@ -97,6 +102,7 @@ void ISMColumn::clear() {
       AlwaysAssert(0, AipsError);
   }
   lastValue_p = nullptr;
+  lastPutValid_p = false;
 }
 
 void ISMColumn::setShapeColumn(const IPosition& shape) {
@@ -134,6 +140,7 @@ void ISMColumn::remove(rownr_t bucketRownr, ISMBucket* bucket, rownr_t bucketNrr
   columnCache().invalidate();
   startRow_p = 1;
   endRow_p = 0;
+  lastPutValid_p = false;
   // We have to change the bucket, so let the cache set the dirty flag
   // for this bucket.
   stmanPtr_p->setBucketDirty();
@@ -207,6 +214,36 @@ void ISMColumn::getDComplex(rownr_t rownr, DComplex* value) {
 void ISMColumn::getString(rownr_t rownr, String* value) {
   getValue(rownr, lastValue_p, true);
   *value = *(String*)lastValue_p;
+}
+
+template <typename T>
+void ISMColumn::getScaCol(Vector<T>& dataPtr) {
+  rownr_t nrrow = dataPtr.nelements();
+  if (nrrow == 0) return;
+  bool delV;
+  T* out = dataPtr.getStorage(delV);
+  unsigned int cursor = 0;
+  rownr_t bStart = 0, bNrow = 0;
+  while (ISMBucket* bucket = stmanPtr_p->nextBucket(cursor, bStart, bNrow)) {
+    if (bStart >= nrrow) break;
+    const auto& rowIndex = bucket->rowIndex(colnr_p);
+    const auto& offIndex = bucket->offIndex(colnr_p);
+    const unsigned int nused = bucket->indexUsed(colnr_p);
+    for (unsigned int k = 0; k < nused; ++k) {
+      rownr_t s = bStart + rowIndex[k];
+      if (s >= nrrow) break;
+      rownr_t e = std::min(nrrow, bStart + (k + 1 < nused ? rowIndex[k + 1] : bNrow));
+      T val;
+      if constexpr (std::is_trivially_copyable_v<T> && !std::is_same_v<T, bool>) {
+        if (isNativeFixed_p) std::memcpy(&val, bucket->get(offIndex[k]), sizeof(T));
+        else readFunc_p(&val, bucket->get(offIndex[k]), nrcopy_p);
+      } else {
+        readFunc_p(&val, bucket->get(offIndex[k]), nrcopy_p);
+      }
+      std::fill(out + s, out + e, val);
+    }
+  }
+  dataPtr.putStorage(out, delV);
 }
 
 void ISMColumn::getScalarColumnV(ArrayBase& dataPtr) {
@@ -297,18 +334,19 @@ void ISMColumn::getScalarColumnCellsV(const RefRows& rows, ArrayBase& dataPtr) {
 
 void ISMColumn::getValue(rownr_t rownr, void* value, bool setCache) {
   if (rownr < startRow_p || rownr > endRow_p) {
-    // Get the bucket with its row number boundaries.
+    lastPutValid_p = false;
     rownr_t bucketStartRow;
     rownr_t bucketNrrow;
     ISMBucket* bucket = stmanPtr_p->getBucket(rownr, bucketStartRow, bucketNrrow);
-    // Get the interval in the bucket with its rownr boundaries.
     rownr -= bucketStartRow;
     unsigned int offset;
     rownr_t stint, endint;
     bucket->getInterval(colnr_p, rownr, bucketNrrow, stint, endint, offset);
-    // Get the value.
-    // Set the start and end rownr for which this value is valid.
-    readFunc_p(value, bucket->get(offset), nrcopy_p);
+    if (isNativeFixed_p) {
+      std::memcpy(value, bucket->get(offset), fixedLength_p);
+    } else {
+      readFunc_p(value, bucket->get(offset), nrcopy_p);
+    }
     startRow_p = bucketStartRow + stint;
     endRow_p = bucketStartRow + endint;
   }
@@ -317,15 +355,28 @@ void ISMColumn::getValue(rownr_t rownr, void* value, bool setCache) {
   }
 }
 
-void ISMColumn::putBool(rownr_t rownr, const bool* value) { putValue(rownr, value); }
-void ISMColumn::putuChar(rownr_t rownr, const unsigned char* value) { putValue(rownr, value); }
-void ISMColumn::putShort(rownr_t rownr, const short* value) { putValue(rownr, value); }
-void ISMColumn::putuShort(rownr_t rownr, const unsigned short* value) { putValue(rownr, value); }
-void ISMColumn::putInt(rownr_t rownr, const int* value) { putValue(rownr, value); }
-void ISMColumn::putuInt(rownr_t rownr, const unsigned int* value) { putValue(rownr, value); }
-void ISMColumn::putInt64(rownr_t rownr, const int64_t* value) { putValue(rownr, value); }
-void ISMColumn::putfloat(rownr_t rownr, const float* value) { putValue(rownr, value); }
-void ISMColumn::putdouble(rownr_t rownr, const double* value) { putValue(rownr, value); }
+template <typename T>
+void ISMColumn::putScalarValue(rownr_t rownr, const T* value) {
+  bool knownUnequal = false;
+  if (rownr >= lastRowPut_p && lastPutValid_p) {
+    if (*value == *static_cast<const T*>(lastValue_p)) {
+      lastRowPut_p = rownr + 1;
+      return;
+    }
+    knownUnequal = true;
+  }
+  putValue(rownr, value, knownUnequal);
+}
+
+void ISMColumn::putBool(rownr_t rownr, const bool* value) { putScalarValue(rownr, value); }
+void ISMColumn::putuChar(rownr_t rownr, const unsigned char* value) { putScalarValue(rownr, value); }
+void ISMColumn::putShort(rownr_t rownr, const short* value) { putScalarValue(rownr, value); }
+void ISMColumn::putuShort(rownr_t rownr, const unsigned short* value) { putScalarValue(rownr, value); }
+void ISMColumn::putInt(rownr_t rownr, const int* value) { putScalarValue(rownr, value); }
+void ISMColumn::putuInt(rownr_t rownr, const unsigned int* value) { putScalarValue(rownr, value); }
+void ISMColumn::putInt64(rownr_t rownr, const int64_t* value) { putScalarValue(rownr, value); }
+void ISMColumn::putfloat(rownr_t rownr, const float* value) { putScalarValue(rownr, value); }
+void ISMColumn::putdouble(rownr_t rownr, const double* value) { putScalarValue(rownr, value); }
 void ISMColumn::putComplex(rownr_t rownr, const Complex* value) { putValue(rownr, value); }
 void ISMColumn::putDComplex(rownr_t rownr, const DComplex* value) { putValue(rownr, value); }
 void ISMColumn::putString(rownr_t rownr, const String* value) { putValue(rownr, value); }
@@ -374,6 +425,24 @@ void ISMColumn::putScalarColumnV(const ArrayBase& dataPtr) {
 }
 
 void ISMColumn::getArrayV(rownr_t rownr, ArrayBase& value) {
+  if (isNativeFixed_p && (rownr < startRow_p || rownr > endRow_p)) {
+    lastPutValid_p = false;
+    rownr_t bStart, bNrow, stint, endint;
+    unsigned int offset;
+    ISMBucket* bucket = stmanPtr_p->getBucket(rownr, bStart, bNrow);
+    bucket->getInterval(colnr_p, rownr - bStart, bNrow, stint, endint, offset);
+    const char* src = bucket->get(offset);
+    bool deleteIt;
+    void* vptr = value.getVStorage(deleteIt);
+    std::memcpy(vptr, src, fixedLength_p);
+    value.putVStorage(vptr, deleteIt);
+    if (stint < endint) {
+      std::memcpy(lastValue_p, src, fixedLength_p);
+      startRow_p = bStart + stint;
+      endRow_p = bStart + endint;
+    }
+    return;
+  }
   getValue(rownr, lastValue_p, false);
   if (dtype() == TpString) {
     value.assignBase(Array<String>(shape_p, (String*)lastValue_p, SHARE));
@@ -385,6 +454,71 @@ void ISMColumn::getArrayV(rownr_t rownr, ArrayBase& value) {
   }
 }
 
+void ISMColumn::getArrayColumnV(ArrayBase& dataPtr) {
+  if (isIndirect() || !isNativeFixed_p) {
+    StManColumnBase::getArrayColumnV(dataPtr);
+    return;
+  }
+  rownr_t nrrow = stmanPtr_p->nrow();
+  if (nrrow == 0) return;
+  const size_t cellBytes = static_cast<size_t>(nrelem_p) * typeSize_p;
+  bool delV;
+  void* vout = dataPtr.getVStorage(delV);
+  char* out = static_cast<char*>(vout);
+  unsigned int cursor = 0;
+  rownr_t bStart = 0, bNrow = 0;
+  while (ISMBucket* bucket = stmanPtr_p->nextBucket(cursor, bStart, bNrow)) {
+    if (bStart >= nrrow) break;
+    const auto& rowIndex = bucket->rowIndex(colnr_p);
+    const auto& offIndex = bucket->offIndex(colnr_p);
+    const unsigned int nused = bucket->indexUsed(colnr_p);
+    for (unsigned int k = 0; k < nused; ++k) {
+      rownr_t s = bStart + rowIndex[k];
+      if (s >= nrrow) break;
+      rownr_t e = std::min(nrrow, bStart + (k + 1 < nused ? rowIndex[k + 1] : bNrow));
+      const char* src = bucket->get(offIndex[k]);
+      for (char* dst = out + s * cellBytes; s < e; ++s, dst += cellBytes) {
+        std::memcpy(dst, src, cellBytes);
+      }
+    }
+  }
+  dataPtr.putVStorage(vout, delV);
+}
+
+bool ISMColumn::fastCompareEqual(const void* val1, const void* val2) const {
+  if (dtype() == TpDouble) {
+    for (unsigned int i = 0; i < nrelem_p; ++i) {
+      double a, b;
+      std::memcpy(&a, static_cast<const char*>(val1) + i * sizeof(double), sizeof(double));
+      std::memcpy(&b, static_cast<const char*>(val2) + i * sizeof(double), sizeof(double));
+      if (a != b) return false;
+    }
+    return true;
+  }
+  if (dtype() == TpFloat) {
+    for (unsigned int i = 0; i < nrelem_p; ++i) {
+      float a, b;
+      std::memcpy(&a, static_cast<const char*>(val1) + i * sizeof(float), sizeof(float));
+      std::memcpy(&b, static_cast<const char*>(val2) + i * sizeof(float), sizeof(float));
+      if (a != b) return false;
+    }
+    return true;
+  }
+  if (dtype() == TpComplex || dtype() == TpDComplex || dtype() == TpString) {
+    return compareValue(val1, val2);
+  }
+  return std::memcmp(val1, val2, static_cast<size_t>(nrelem_p) * typeSize_p) == 0;
+}
+
+void ISMColumn::storeLastPutValue(const void* value) {
+  if (isNativeFixed_p || (dtype() == TpBool && !isIndirect())) {
+    std::memcpy(lastValue_p, value, static_cast<size_t>(nrelem_p) * typeSize_p);
+    lastPutValid_p = true;
+  } else {
+    lastPutValid_p = false;
+  }
+}
+
 void ISMColumn::putArrayV(rownr_t rownr, const ArrayBase& value) {
   bool deleteIt;
   const void* data = value.getVStorage(deleteIt);
@@ -392,107 +526,89 @@ void ISMColumn::putArrayV(rownr_t rownr, const ArrayBase& value) {
   value.freeVStorage(data, deleteIt);
 }
 
-void ISMColumn::putValue(rownr_t rownr, const void* value) {
-  // Get the bucket and interval to which the row belongs.
-  rownr_t bucketStartRow;
-  rownr_t bucketNrrow;
+void ISMColumn::putValue(rownr_t rownr, const void* value, bool knownUnequal) {
+  if (!knownUnequal && rownr >= lastRowPut_p && lastPutValid_p) {
+    if (fastCompareEqual(value, lastValue_p)) {
+      lastRowPut_p = rownr + 1;
+      return;
+    }
+    knownUnequal = true;
+  }
+  rownr_t bucketStartRow, bucketNrrow, stint, endint;
   ISMBucket* bucket = stmanPtr_p->getBucket(rownr, bucketStartRow, bucketNrrow);
   rownr_t bucketRownr = rownr - bucketStartRow;
-  rownr_t stint, endint;
-  unsigned int inx, offset;
-  // Get the index where to add/replace the new value.
-  // Note: offset gives the offset of the current value, which is often NOT
-  //       the same as offIndex[inx] (usually it is offIndex[inx-1]).
-  inx = bucket->getInterval(colnr_p, bucketRownr, bucketNrrow, stint, endint, offset);
+  unsigned int offset;
+  unsigned int inx = bucket->getInterval(colnr_p, bucketRownr, bucketNrrow, stint, endint, offset);
 
-#ifdef AIPS_TRACE
-  cout << "put column " << colnr_p << ", row " << rownr << " (nrelem=" << nrelem_p
-       << ", leng=" << fixedLength_p << ")" << endl;
-  cout << "  Bucket start row " << bucketStartRow << " (" << bucketNrrow << " rows)" << endl;
-  cout << "  Interval " << stint << "-" << endint << " (row=" << bucketRownr
-       << ", offset=" << offset << ")" << endl;
-#endif
-
-  // Get bucket information needed to write the data.
   Block<rownr_t>& rowIndex = bucket->rowIndex(colnr_p);
   Block<unsigned int>& offIndex = bucket->offIndex(colnr_p);
   unsigned int& nused = bucket->indexUsed(colnr_p);
-  // Determine if the new row is after the last row ever put for this column.
   bool afterLastRowPut = false;
   if (rownr >= lastRowPut_p) {
-#ifdef AIPS_TRACE
-    cout << " after last row " << lastRowPut_p << endl;
-#endif
-
     afterLastRowPut = true;
     lastRowPut_p = rownr + 1;
+  } else {
+    lastPutValid_p = false;
   }
-  // Invalidate the last value read.
   columnCache().invalidate();
   startRow_p = 1;
   endRow_p = 0;
-  // Exit if new value equals current value.
-  readFunc_p(lastValue_p, bucket->get(offset), nrcopy_p);
-  if (compareValue(value, lastValue_p)) {
-#ifdef AIPS_TRACE
-    cout << " equal value" << endl;
-#endif
 
+  const bool directNative = isNativeFixed_p && !isIndirect();
+  if (!knownUnequal) {
+    bool eq = directNative ? fastCompareEqual(value, bucket->get(offset))
+                           : (readFunc_p(lastValue_p, bucket->get(offset), nrcopy_p),
+                              compareValue(value, lastValue_p));
+    if (eq) {
+      if (afterLastRowPut) storeLastPutValue(value);
+      return;
+    }
+  }
+  stmanPtr_p->setBucketDirty();
+
+  // Fast path: sequential append of a native fixed-size value fitting in current bucket.
+  if (afterLastRowPut && directNative && bucketRownr > stint && bucketRownr > 0 &&
+      bucket->canAddData(fixedLength_p)) {
+    const char* dataPtr = static_cast<const char*>(value);
+    bucket->addData(colnr_p, bucketRownr, inx, dataPtr, fixedLength_p);
+    if (bucketStartRow + bucketNrrow < stmanPtr_p->nrow()) {
+      putFromRow(rownr, dataPtr, fixedLength_p);
+    }
+    storeLastPutValue(value);
     return;
   }
-  // We have to write the value, so let the cache set the dirty flag
-  // for this bucket.
-  stmanPtr_p->setBucketDirty();
-  // Get the temporary buffer from the storage manager.
+
   unsigned int lenData;
   char* buffer = stmanPtr_p->tempBuffer();
-  // Test if the value equals the previous one if at the start of
-  // the interval (or equals next value if at the end of the interval).
-  // Take care if row is first (or last) row in bucket.
-  // The index of the next value is inx+1 if the row is the starting
-  // row of the interval.
+  auto eqAt = [&](unsigned int off) {
+    if (directNative) return fastCompareEqual(value, bucket->get(off));
+    readFunc_p(lastValue_p, bucket->get(off), nrcopy_p);
+    return compareValue(value, lastValue_p);
+  };
   bool equalPrev = false;
   bool equalNext = false;
   unsigned int nextInx = inx;
   if (bucketRownr == stint) {
     nextInx++;
-    if (bucketRownr > 0) {
-      readFunc_p(lastValue_p, bucket->get(offIndex[inx - 1]), nrcopy_p);
-      if (compareValue(value, lastValue_p)) {
-        equalPrev = true;
-      }
-    }
+    if (bucketRownr > 0) equalPrev = eqAt(offIndex[inx - 1]);
   }
-  if (bucketRownr == endint) {
-    if (bucketRownr < bucketNrrow - 1) {
-      readFunc_p(lastValue_p, bucket->get(offIndex[nextInx]), nrcopy_p);
-      if (compareValue(value, lastValue_p)) {
-        equalNext = true;
-      }
-    }
+  if (bucketRownr == endint && bucketRownr < bucketNrrow - 1) {
+    equalNext = eqAt(offIndex[nextInx]);
   }
-  // If the row is higher than the last row ever put for this column,
-  // the value is valid for all rows from this row on.
-  // If it is the first row in the bucket, replace the value.
-  // If the new value equals the previous one, combine them.
-  // Otherwise add it to this bucket.
-  // In any case put the value in all further buckets.
   if (afterLastRowPut) {
-    lenData = writeFunc_p(buffer, value, nrcopy_p);
+    const char* dataPtr = directNative ? static_cast<const char*>(value) : buffer;
+    lenData = directNative ? fixedLength_p : writeFunc_p(buffer, value, nrcopy_p);
     if (bucketRownr == 0) {
-      replaceData(bucket, bucketStartRow, bucketNrrow, bucketRownr, offIndex[inx], buffer, lenData);
+      replaceData(bucket, bucketStartRow, bucketNrrow, bucketRownr, offIndex[inx], dataPtr, lenData);
+    } else if (equalPrev) {
+      bucket->shiftLeft(inx, 1, rowIndex, offIndex, nused, fixedLength_p);
     } else {
-      if (equalPrev) {
-#ifdef AIPS_TRACE
-        cout << " equal prev";
-#endif
-
-        bucket->shiftLeft(inx, 1, rowIndex, offIndex, nused, fixedLength_p);
-      } else {
-        addData(bucket, bucketStartRow, bucketNrrow, bucketRownr, inx, buffer, lenData, true);
-      }
+      addData(bucket, bucketStartRow, bucketNrrow, bucketRownr, inx, dataPtr, lenData, true);
     }
-    putFromRow(rownr, buffer, lenData);
+    if (bucketStartRow + bucketNrrow < stmanPtr_p->nrow()) {
+      putFromRow(rownr, dataPtr, lenData);
+    }
+    storeLastPutValue(value);
     return;
   }
   // If the new value matches previous and next, we can contract the
@@ -574,7 +690,12 @@ void ISMColumn::putValue(rownr_t rownr, const void* value) {
   // Thereafter inserting the duplicate results in a split and the new
   // value may get promoted to the new bucket iso. the original.
   if (bucketRownr > stint && bucketRownr < endint) {
-    lenData = writeFunc_p(buffer, lastValue_p, nrcopy_p);
+    if (directNative) {
+      std::memcpy(buffer, bucket->get(offset), fixedLength_p);
+      lenData = fixedLength_p;
+    } else {
+      lenData = writeFunc_p(buffer, lastValue_p, nrcopy_p);
+    }
     addData(bucket, bucketStartRow, bucketNrrow, bucketRownr + 1, inx, buffer, lenData);
     handleCopy(rownr, buffer);
     putValue(rownr, value);
@@ -662,7 +783,7 @@ void ISMColumn::replaceData(ISMBucket* bucket, rownr_t bucketStartRow, rownr_t b
 
   handleSplit(*right, duplicated);
   // Replace the bucket by the left one (its starting row is the same).
-  bucket->copy(*left);
+  bucket->swap(*left);
   delete left;
   // Replace the data in the correct part.
   if (bucketRownr >= splitRownr) {
@@ -698,7 +819,7 @@ bool ISMColumn::addData(ISMBucket* bucket, rownr_t bucketStartRow, rownr_t bucke
 
   handleSplit(*right, duplicated);
   // Replace the bucket by the left one (its starting row is the same).
-  bucket->copy(*left);
+  bucket->swap(*left);
   delete left;
   // Add the data to the correct part.
   rownr_t startRow = bucketStartRow;
@@ -860,6 +981,10 @@ void ISMColumn::init() {
       AlwaysAssert(0, AipsError);
   }
   AlwaysAssert(lastValue_p != nullptr, AipsError);
+  isNativeFixed_p = (std::endian::native == std::endian::little) && !asBigEndian &&
+                    fixedLength_p > 0 && dt != TpBool && dt != TpString &&
+                    fixedLength_p == nrelem_p * typeSize_p;
+  lastPutValid_p = false;
 }
 
 void ISMColumn::doCreate(ISMBucket* bucket) {
@@ -867,19 +992,21 @@ void ISMColumn::doCreate(ISMBucket* bucket) {
   char* buffer = stmanPtr_p->tempBuffer();
   unsigned int leng = writeFunc_p(buffer, lastValue_p, nrcopy_p);
   bucket->addData(colnr_p, 0, 0, buffer, leng);
+  lastPutValid_p = !isIndirect() && (isNativeFixed_p || dtype() == TpBool);
 }
 
 void ISMColumn::getFile(rownr_t nrrow) {
   init();
   lastRowPut_p = nrrow;
+  lastPutValid_p = false;
 }
 bool ISMColumn::flush(rownr_t, bool) { return false; }
 void ISMColumn::resync(rownr_t nrrow) {
-  // Invalidate the last value read.
   columnCache().invalidate();
   startRow_p = 1;
   endRow_p = 0;
   lastRowPut_p = nrrow;
+  lastPutValid_p = false;
 }
 void ISMColumn::reopenRW() {}
 
