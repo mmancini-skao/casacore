@@ -360,6 +360,7 @@ class BucketCache {
   unsigned int ninit_p;
   unsigned int nwrite_p;
   std::unique_ptr<BucketIoUring> its_IoUring;
+  int its_IoUringFd = -2;
   BucketIoUring* ensureIoUring();
 
   // Copy constructor is not possible.

@@ -66,6 +66,7 @@ class BucketIoUring {
   unsigned int itsPendingSqes = 0;
   int64_t itsLastReadBucket = -2;
   unsigned int itsSeqStreak = 0;
+  unsigned int itsReadAheadEnd = 0;
   int32_t itsWriteError = 0;
   int itsPinnedReadSlot = -1;
 

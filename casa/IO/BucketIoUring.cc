@@ -216,10 +216,13 @@ char* BucketIoUring::acquireWriteSlot(unsigned int bucketNr, unsigned int& slotI
     while (itsReadSlots[ri].state == State::InFlight) reap(1);
     itsReadSlots[ri].state = State::Free;
   }
+  itsReadAheadEnd = 0;
   reap(0);
-  if (int wi = findSlot(itsWriteSlots, bucketNr, true); wi >= 0) {
-    submitSqes(0);
-    while (itsWriteSlots[wi].state == State::InFlight) reap(1);
+  if (itsInFlightWrites > 0) {
+    if (int wi = findSlot(itsWriteSlots, bucketNr, true); wi >= 0) {
+      submitSqes(0);
+      while (itsWriteSlots[wi].state == State::InFlight) reap(1);
+    }
   }
   const unsigned int n = static_cast<unsigned int>(itsWriteSlots.size());
   while (true) {
@@ -266,25 +269,41 @@ void BucketIoUring::invalidateReadAhead() {
   for (auto& s : itsReadSlots) s.state = State::Free;
   itsLastReadBucket = -2;
   itsSeqStreak = 0;
+  itsReadAheadEnd = 0;
 }
 
 void BucketIoUring::maybeReadAhead(unsigned int bucketNr, int64_t startOffset,
                                    unsigned int curNrOfBuckets) {
 #ifdef __linux__
-  itsSeqStreak = (static_cast<int64_t>(bucketNr) == itsLastReadBucket + 1) ? itsSeqStreak + 1 : 0;
+  if (static_cast<int64_t>(bucketNr) == itsLastReadBucket + 1) {
+    itsSeqStreak++;
+  } else {
+    itsSeqStreak = 0;
+    itsReadAheadEnd = 0;
+  }
   itsLastReadBucket = static_cast<int64_t>(bucketNr);
   const unsigned int n = static_cast<unsigned int>(itsReadSlots.size());
-  if (itsSeqStreak < 1 || n == 0) return;
+  if (itsSeqStreak < 2 || n == 0) return;
+
+  const unsigned int half = std::max(1u, n / 2);
+  if (itsReadAheadEnd > bucketNr + half) return;
+
   if (itsReadBufs.empty()) {
     itsReadBufs.resize(static_cast<size_t>(n) * itsBucketSize);
   }
 
-  unsigned int ahead = std::min(n, itsSeqStreak + 2);
+  unsigned int maxAhead = (n > 1) ? (n - 1) : 1;
+  unsigned int ahead = std::min(maxAhead, itsSeqStreak + 1);
+  unsigned int startB = std::max(bucketNr + 1, itsReadAheadEnd);
+  unsigned int endB = std::min(curNrOfBuckets, bucketNr + 1 + ahead);
   bool any = false;
-  for (unsigned int k = 1; k <= ahead && bucketNr + k < curNrOfBuckets; ++k) {
-    unsigned int nextB = bucketNr + k;
-    if (findSlot(itsReadSlots, nextB, false) >= 0 || findSlot(itsWriteSlots, nextB, true) >= 0) {
+  for (unsigned int nextB = startB; nextB < endB; ++nextB) {
+    if (findSlot(itsReadSlots, nextB, false) >= 0) {
+      itsReadAheadEnd = nextB + 1;
       continue;
+    }
+    if (itsInFlightWrites > 0 && findSlot(itsWriteSlots, nextB, true) >= 0) {
+      break;
     }
     int idx = -1;
     for (unsigned int i = 0; i < n; ++i) {
@@ -303,6 +322,7 @@ void BucketIoUring::maybeReadAhead(unsigned int bucketNr, int64_t startOffset,
     enqueueSqe(IORING_OP_READ, itsReadBufs.data() + static_cast<size_t>(idx) * itsBucketSize,
                itsBucketSize, startOffset + static_cast<int64_t>(nextB) * itsBucketSize,
                kTagReadAhead | static_cast<uint64_t>(idx));
+    itsReadAheadEnd = nextB + 1;
     any = true;
   }
   if (any) submitSqes(0);
@@ -319,26 +339,30 @@ const char* BucketIoUring::readBucket(unsigned int bucketNr, int64_t startOffset
     itsPinnedReadSlot = -1;
   }
   reap(0);
-  if (int wi = findSlot(itsWriteSlots, bucketNr, true); wi >= 0) {
-    std::memcpy(fallbackBuf, itsWriteBufs.data() + static_cast<size_t>(wi) * itsBucketSize,
-                itsBucketSize);
-    maybeReadAhead(bucketNr, startOffset, curNrOfBuckets);
-    return fallbackBuf;
+  if (itsInFlightWrites > 0) {
+    if (int wi = findSlot(itsWriteSlots, bucketNr, true); wi >= 0) {
+      std::memcpy(fallbackBuf, itsWriteBufs.data() + static_cast<size_t>(wi) * itsBucketSize,
+                  itsBucketSize);
+      maybeReadAhead(bucketNr, startOffset, curNrOfBuckets);
+      return fallbackBuf;
+    }
   }
-  if (int ri = findSlot(itsReadSlots, bucketNr, false); ri >= 0) {
-    if (itsReadSlots[ri].state == State::InFlight) {
-      submitSqes(0);
-      while (itsReadSlots[ri].state == State::InFlight) reap(1);
+  if (!itsReadBufs.empty()) {
+    if (int ri = findSlot(itsReadSlots, bucketNr, false); ri >= 0) {
+      if (itsReadSlots[ri].state == State::InFlight) {
+        submitSqes(0);
+        while (itsReadSlots[ri].state == State::InFlight) reap(1);
+      }
+      int32_t res = itsReadSlots[ri].res;
+      if (res < 0 || static_cast<unsigned int>(res) != itsBucketSize) {
+        itsReadSlots[ri].state = State::Free;
+        throw AipsError(res < 0 ? String("BucketIoUring: read error: ") + std::strerror(-res)
+                                : "BucketIoUring: short read");
+      }
+      itsPinnedReadSlot = ri;
+      maybeReadAhead(bucketNr, startOffset, curNrOfBuckets);
+      return itsReadBufs.data() + static_cast<size_t>(ri) * itsBucketSize;
     }
-    int32_t res = itsReadSlots[ri].res;
-    if (res < 0 || static_cast<unsigned int>(res) != itsBucketSize) {
-      itsReadSlots[ri].state = State::Free;
-      throw AipsError(res < 0 ? String("BucketIoUring: read error: ") + std::strerror(-res)
-                              : "BucketIoUring: short read");
-    }
-    itsPinnedReadSlot = ri;
-    maybeReadAhead(bucketNr, startOffset, curNrOfBuckets);
-    return itsReadBufs.data() + static_cast<size_t>(ri) * itsBucketSize;
   }
   // Cache miss: issue read-ahead first so it overlaps with this synchronous pread.
   maybeReadAhead(bucketNr, startOffset, curNrOfBuckets);
