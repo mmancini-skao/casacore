@@ -35,7 +35,7 @@
 
 namespace casacore {  // # NAMESPACE CASACORE - BEGIN
 
-ISMIndex::ISMIndex() : nused_p(1), rows_p(2, 0), bucketNr_p(1, 0) {}
+ISMIndex::ISMIndex() : nused_p(1), lastIndex_p(0), rows_p(2, 0), bucketNr_p(1, 0) {}
 
 ISMIndex::~ISMIndex() {}
 
@@ -54,6 +54,7 @@ void ISMIndex::get(AipsIO& os) {
   }
   getBlock(os, bucketNr_p);
   os.getend();
+  lastIndex_p = 0;
 }
 
 void ISMIndex::put(AipsIO& os) {
@@ -87,6 +88,7 @@ void ISMIndex::addBucketNr(rownr_t rownr, unsigned int bucketNr) {
   rows_p[index] = rownr;
   bucketNr_p[index] = bucketNr;
   nused_p++;
+  lastIndex_p = index;
 }
 
 void ISMIndex::addRow(rownr_t nrrow) { rows_p[nused_p] += nrrow; }
@@ -111,18 +113,29 @@ int ISMIndex::removeRow(rownr_t rownr) {
     if (nused_p > 1) {
       nused_p--;
     }
+    if (lastIndex_p >= nused_p) lastIndex_p = 0;
   }
   return emptyBucket;
 }
 
 unsigned int ISMIndex::getIndex(rownr_t rownr) const {
-  // If no exact match, the interval starts at the previous index.
+  unsigned int h = lastIndex_p;
+  if (h < nused_p && rows_p[h] <= rownr) {
+    if (rownr < rows_p[h + 1]) return h;
+    if (h + 1 < nused_p && rows_p[h + 1] <= rownr && rownr < rows_p[h + 2]) {
+      return lastIndex_p = h + 1;
+    }
+  }
+  if (nused_p > 0 && rows_p[nused_p - 1] <= rownr && rownr < rows_p[nused_p]) {
+    return lastIndex_p = nused_p - 1;
+  }
   bool found;
   unsigned int index = binarySearchBrackets(found, rows_p, rownr, (unsigned int)nused_p + 1);
   if (!found) {
     index--;
   }
   AlwaysAssert(index <= nused_p, AipsError);
+  lastIndex_p = (index < nused_p) ? index : 0;
   return index;
 }
 

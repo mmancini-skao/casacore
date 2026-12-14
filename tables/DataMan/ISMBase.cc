@@ -169,6 +169,7 @@ void ISMBase::setProperties(const Record& rec) {
 }
 
 void ISMBase::clearCache() {
+  lastBucket_p = nullptr;
   if (cache_p != nullptr) {
     cache_p->clear();
   }
@@ -189,6 +190,7 @@ void ISMBase::showIndexStatistics(ostream& os) {
 }
 
 void ISMBase::showBucketLayout(ostream& os) {
+  lastBucket_p = nullptr;
   unsigned int cursor = 0;
   rownr_t bstrow = 0;
   rownr_t bnrow;
@@ -229,6 +231,7 @@ DataManager* ISMBase::makeObject(const String& group, const Record& spec) {
 }
 
 void ISMBase::setCacheSize(unsigned int cacheSize, bool canExceedNrBuckets) {
+  lastBucket_p = nullptr;
   cacheSize_p = cacheSize;
   // Limit the cache size if needed.
   if (!canExceedNrBuckets && cacheSize_p > getCache().nBucket()) {
@@ -354,13 +357,18 @@ void ISMBase::writeIndex() {
   os.close();
 }
 
-ISMBucket* ISMBase::getBucket(rownr_t rownr, rownr_t& bucketStartRow, rownr_t& bucketNrrow) {
+ISMBucket* ISMBase::getBucketSlow(rownr_t rownr, rownr_t& bucketStartRow,
+                                  rownr_t& bucketNrrow) {
   unsigned int bucketNr = getIndex().getBucketNr(rownr, bucketStartRow, bucketNrrow);
-  return (ISMBucket*)(getCache().getBucket(bucketNr));
+  lastBucket_p = (ISMBucket*)(getCache().getBucket(bucketNr));
+  lastBucketStartRow_p = bucketStartRow;
+  lastBucketNrrow_p = bucketNrrow;
+  return lastBucket_p;
 }
 
 ISMBucket* ISMBase::nextBucket(unsigned int& cursor, rownr_t& bucketStartRow,
                                rownr_t& bucketNrrow) {
+  lastBucket_p = nullptr;
   unsigned int bucketNr;
   if (getIndex().nextBucketNr(cursor, bucketStartRow, bucketNrrow, bucketNr)) {
     return (ISMBucket*)(getCache().getBucket(bucketNr));
@@ -374,8 +382,7 @@ void ISMBase::setBucketDirty() {
 }
 
 void ISMBase::addBucket(rownr_t rownr, ISMBucket* bucket) {
-  // Add the bucket to the cache and the index.
-  // It's the last bucket in the cache.
+  lastBucket_p = nullptr;
   unsigned int bucketNr = getCache().addBucket((char*)bucket);
   getIndex().addBucketNr(rownr, bucketNr);
 }
@@ -390,6 +397,7 @@ bool ISMBase::canAddColumn() const { return false; }
 bool ISMBase::canRemoveColumn() const { return false; }
 
 void ISMBase::addRow64(rownr_t nrrow) {
+  lastBucket_p = nullptr;
   getIndex().addRow(nrrow);
   unsigned int nrcol = ncolumn();
   for (unsigned int i = 0; i < nrcol; i++) {
@@ -400,6 +408,7 @@ void ISMBase::addRow64(rownr_t nrrow) {
 }
 
 void ISMBase::removeRow64(rownr_t rownr) {
+  lastBucket_p = nullptr;
   // Get the bucket and interval to which the row belongs.
   unsigned int i;
   rownr_t bucketStartRow;
@@ -460,6 +469,7 @@ void ISMBase::removeColumn(DataManagerColumn* colp) {
 }
 
 void ISMBase::recreate() {
+  lastBucket_p = nullptr;
   delete index_p;
   index_p = nullptr;
   delete cache_p;
@@ -484,6 +494,7 @@ void ISMBase::recreate() {
 bool ISMBase::hasMultiFileSupport() const { return true; }
 
 bool ISMBase::flush(AipsIO& ios, bool fsync) {
+  lastBucket_p = nullptr;
   // # Let the column objects flush themselves (if needed).
   // # Check if anything has changed.
   bool changed = false;
@@ -511,6 +522,7 @@ bool ISMBase::flush(AipsIO& ios, bool fsync) {
 }
 
 rownr_t ISMBase::resync64(rownr_t nrrow) {
+  lastBucket_p = nullptr;
   nrrow_p = nrrow;
   if (index_p != nullptr) {
     readIndex();
@@ -575,6 +587,7 @@ void ISMBase::reopenRW() {
 }
 
 void ISMBase::deleteManager() {
+  lastBucket_p = nullptr;
   delete iosfile_p;
   iosfile_p = nullptr;
   // Clear cache without flushing.
@@ -665,6 +678,7 @@ bool ISMBase::checkBucketLayout(unsigned int& offendingCursor, rownr_t& offendin
                                 unsigned int& offendingBucketNrow, unsigned int& offendingBucketNr,
                                 unsigned int& offendingCol, unsigned int& offendingIndex,
                                 rownr_t& offendingRow, rownr_t& offendingPrevRow) {
+  lastBucket_p = nullptr;
   bool ok = false;
   unsigned int cursor = 0;
   rownr_t bucketStartRow = 0;
