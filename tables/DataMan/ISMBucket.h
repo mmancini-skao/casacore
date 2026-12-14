@@ -232,6 +232,7 @@ class ISMBucket {
   // Copy the contents of that bucket to this bucket.
   // This is used after a split operation.
   void copy(const ISMBucket& that);
+  void swap(ISMBucket& that);
 
   // Callback function when BucketCache reads a bucket.
   // It creates an ISMBucket object and converts the raw bucketStorage
@@ -299,6 +300,7 @@ class ISMBucket {
   // Nr of used elements in each index; i.e. the number of stored values
   // per column.
   Block<unsigned int> indexUsed_p;
+  mutable Block<unsigned int> lastIndex_p;
   // The data space (in external (e.g. canonical) format).
   char* data_p;
 };
