@@ -189,7 +189,9 @@ char* BucketCache::getBucket(unsigned int bucketNr) {
   // Test if it is already in the cache.
   if (its_SlotNr[bucketNr] >= 0) {
     its_ActualSlot = its_SlotNr[bucketNr];
-    setLRU();
+    if (its_CacheSize > 1) {
+      setLRU();
+    }
     return its_Cache[its_ActualSlot];
   }
   // Not in cache, so get a slot.
@@ -228,8 +230,8 @@ unsigned int BucketCache::addBucket(char* data) {
   if (its_FirstFree >= 0) {
     // There is a free list, so get the first bucket from it.
     bucketNr = its_FirstFree;
-    its_file->seek(its_StartOffset + int64_t(bucketNr) * its_BucketSize);
-    its_file->read(its_Buffer, CanonicalConversion::canonicalSize(static_cast<int*>(nullptr)));
+    its_file->pread(its_Buffer, CanonicalConversion::canonicalSize(static_cast<int*>(nullptr)),
+                    its_StartOffset + int64_t(bucketNr) * its_BucketSize);
     CanonicalConversion::toLocal(its_FirstFree, its_Buffer);
     its_NrOfFree--;
   } else {
@@ -254,8 +256,8 @@ void BucketCache::removeBucket() {
   // and make this bucket the first free.
   unsigned int bucketNr = its_BucketNr[its_ActualSlot];
   CanonicalConversion::fromLocal(its_Buffer, its_FirstFree);
-  its_file->seek(its_StartOffset + int64_t(bucketNr) * its_BucketSize);
-  its_file->write(its_Buffer, its_BucketSize);
+  its_file->pwrite(its_Buffer, its_BucketSize,
+                   its_StartOffset + int64_t(bucketNr) * its_BucketSize);
   its_Dirty[its_ActualSlot] = 0;
   its_FirstFree = bucketNr;
   its_NrOfFree++;
@@ -270,13 +272,11 @@ void BucketCache::removeBucket() {
 
 void BucketCache::get(char* buf, unsigned int length, int64_t offset) {
   checkOffset(length, offset);
-  its_file->seek(offset);
-  its_file->read(buf, length);
+  its_file->pread(buf, length, offset);
 }
 void BucketCache::put(const char* buf, unsigned int length, int64_t offset) {
   checkOffset(length, offset);
-  its_file->seek(offset);
-  its_file->write(buf, length);
+  its_file->pwrite(buf, length, offset);
 }
 void BucketCache::checkOffset(unsigned int length, int64_t offset) const {
   // Check if not before or after cached area.
@@ -315,15 +315,15 @@ void BucketCache::getSlot(unsigned int bucketNr) {
 void BucketCache::writeBucket(unsigned int slotNr) {
   ///    cout << "write " << its_BucketNr[slotNr] << " " << slotNr;
   its_WriteCallBack(its_Owner, its_Buffer, its_Cache[slotNr]);
-  its_file->seek(its_StartOffset + int64_t(its_BucketNr[slotNr]) * its_BucketSize);
-  its_file->write(its_Buffer, its_BucketSize);
+  its_file->pwrite(its_Buffer, its_BucketSize,
+                   its_StartOffset + int64_t(its_BucketNr[slotNr]) * its_BucketSize);
   its_Dirty[slotNr] = 0;
   nwrite_p++;
 }
 void BucketCache::readBucket(unsigned int slotNr) {
   ///    cout << "read " << its_BucketNr[slotNr] << " " << slotNr;
-  its_file->seek(its_StartOffset + int64_t(its_BucketNr[slotNr]) * its_BucketSize);
-  its_file->read(its_Buffer, its_BucketSize);
+  its_file->pread(its_Buffer, its_BucketSize,
+                  its_StartOffset + int64_t(its_BucketNr[slotNr]) * its_BucketSize);
   its_Cache[slotNr] = its_ReadCallBack(its_Owner, its_Buffer);
   nread_p++;
 }

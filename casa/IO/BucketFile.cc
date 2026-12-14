@@ -178,8 +178,17 @@ unsigned int BucketFile::read(void* buffer, unsigned int length) {
   return file_p->read(length, buffer);
 }
 
+unsigned int BucketFile::pread(void* buffer, unsigned int length, int64_t offset) {
+  return file_p->pread(length, offset, buffer);
+}
+
 unsigned int BucketFile::write(const void* buffer, unsigned int length) {
   file_p->write(length, buffer);
+  return length;
+}
+
+unsigned int BucketFile::pwrite(const void* buffer, unsigned int length, int64_t offset) {
+  file_p->pwrite(length, offset, buffer);
   return length;
 }
 

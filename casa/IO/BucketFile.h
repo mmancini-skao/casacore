@@ -165,9 +165,14 @@ class BucketFile {
 
   // Read bytes from the file.
   virtual unsigned int read(void* buffer, unsigned int length);
+  virtual unsigned int pread(void* buffer, unsigned int length, int64_t offset);
 
   // Write bytes into the file.
   virtual unsigned int write(const void* buffer, unsigned int length);
+  virtual unsigned int pwrite(const void* buffer, unsigned int length, int64_t offset);
+
+  int fd() const { return fd_p; }
+  bool hasMultiFile() const { return bool(mfile_p); }
 
   // Seek in the file.
   // <group>
