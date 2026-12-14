@@ -167,6 +167,9 @@ class SSMIndex {
 
   // # Nr of columns using this index.
   int itsNrColumns;
+
+  // # Last index returned by getIndex (O(1) sequential hint).
+  mutable unsigned int itsLastIndex = 0;
 };
 
 inline unsigned int SSMIndex::getRowsPerBucket() const { return itsRowsPerBucket; }
