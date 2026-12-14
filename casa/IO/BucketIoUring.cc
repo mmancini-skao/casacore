@@ -59,8 +59,6 @@ BucketIoUring::BucketIoUring(int fd, unsigned int bucketSize, unsigned int write
                              unsigned int readSlots)
     : itsFd(fd),
       itsBucketSize(bucketSize),
-      itsWriteBufs(static_cast<size_t>(writeSlots) * bucketSize, 0),
-      itsReadBufs(static_cast<size_t>(readSlots) * bucketSize, 0),
       itsWriteSlots(writeSlots),
       itsReadSlots(readSlots) {}
 
@@ -207,6 +205,9 @@ void BucketIoUring::reap(unsigned int minWait) {
 }
 
 char* BucketIoUring::acquireWriteSlot(unsigned int bucketNr, unsigned int& slotIdx) {
+  if (itsWriteBufs.empty()) {
+    itsWriteBufs.resize(itsWriteSlots.size() * itsBucketSize);
+  }
   if (itsPinnedReadSlot >= 0) {
     itsReadSlots[itsPinnedReadSlot].state = State::Free;
     itsPinnedReadSlot = -1;
@@ -274,6 +275,9 @@ void BucketIoUring::maybeReadAhead(unsigned int bucketNr, int64_t startOffset,
   itsLastReadBucket = static_cast<int64_t>(bucketNr);
   const unsigned int n = static_cast<unsigned int>(itsReadSlots.size());
   if (itsSeqStreak < 1 || n == 0) return;
+  if (itsReadBufs.empty()) {
+    itsReadBufs.resize(static_cast<size_t>(n) * itsBucketSize);
+  }
 
   unsigned int ahead = std::min(n, itsSeqStreak + 2);
   bool any = false;

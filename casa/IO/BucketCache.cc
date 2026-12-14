@@ -93,7 +93,7 @@ BucketCache::~BucketCache() {
 }
 
 BucketIoUring* BucketCache::ensureIoUring() {
-  if (its_file->hasMultiFile() || its_file->fd() < 0) return nullptr;
+  if (its_file->hasMultiFile() || its_file->fd() < 0 || its_NewNrOfBuckets < 4) return nullptr;
   if (its_IoUring && its_IoUring->fd() == its_file->fd()) return its_IoUring.get();
   if (its_IoUring) its_IoUring->drainAll();
   its_IoUring = BucketIoUring::create(its_file->fd(), its_BucketSize);
