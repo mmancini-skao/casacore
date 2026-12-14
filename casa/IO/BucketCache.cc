@@ -84,17 +84,29 @@ BucketCache::BucketCache(BucketFile* file, int64_t startOffset, unsigned int buc
 }
 
 BucketCache::~BucketCache() {
-  // Clear the entire cache.
-  // It is not flushed (that should have been done before).
-  // In that way no needless flushes are done for a temporary table.
   clear(0, false);
+  if (its_IoUring) {
+    its_IoUring->drainAll();
+    its_IoUring.reset();
+  }
   delete[] its_Buffer;
+}
+
+BucketIoUring* BucketCache::ensureIoUring() {
+  if (its_file->hasMultiFile() || its_file->fd() < 0) return nullptr;
+  if (its_IoUring && its_IoUring->fd() == its_file->fd()) return its_IoUring.get();
+  if (its_IoUring) its_IoUring->drainAll();
+  its_IoUring = BucketIoUring::create(its_file->fd(), its_BucketSize);
+  return its_IoUring.get();
 }
 
 void BucketCache::clear(unsigned int fromSlot, bool doFlush) {
   if (doFlush) {
     flush(fromSlot);
+  } else if (its_IoUring) {
+    its_IoUring->drainWrites();
   }
+  if (its_IoUring) its_IoUring->invalidateReadAhead();
   for (unsigned int i = fromSlot; i < its_CacheSizeUsed; i++) {
     its_DeleteCallBack(its_Owner, its_Cache[i]);
     its_Cache[i] = nullptr;
@@ -110,7 +122,6 @@ void BucketCache::clear(unsigned int fromSlot, bool doFlush) {
 }
 
 bool BucketCache::flush(unsigned int fromSlot) {
-  // Initialize remaining buckets when everything has to be flushed.
   if (fromSlot == 0 && its_NewNrOfBuckets > 0) {
     initializeBuckets(its_NewNrOfBuckets - 1);
   }
@@ -121,6 +132,7 @@ bool BucketCache::flush(unsigned int fromSlot) {
       hasWritten = true;
     }
   }
+  if (its_IoUring) its_IoUring->drainWrites();
   return hasWritten;
 }
 
@@ -228,7 +240,7 @@ void BucketCache::extend(unsigned int nrBucket) {
 unsigned int BucketCache::addBucket(char* data) {
   unsigned int bucketNr;
   if (its_FirstFree >= 0) {
-    // There is a free list, so get the first bucket from it.
+    if (its_IoUring) its_IoUring->drainAll();
     bucketNr = its_FirstFree;
     its_file->pread(its_Buffer, CanonicalConversion::canonicalSize(static_cast<int*>(nullptr)),
                     its_StartOffset + int64_t(bucketNr) * its_BucketSize);
@@ -251,9 +263,7 @@ unsigned int BucketCache::addBucket(char* data) {
 }
 
 void BucketCache::removeBucket() {
-  // Removing a bucket means adding it to the beginning of the free list.
-  // Thus store the bucket nr of the first free in this bucket
-  // and make this bucket the first free.
+  if (its_IoUring) its_IoUring->drainAll();
   unsigned int bucketNr = its_BucketNr[its_ActualSlot];
   CanonicalConversion::fromLocal(its_Buffer, its_FirstFree);
   its_file->pwrite(its_Buffer, its_BucketSize,
@@ -272,10 +282,12 @@ void BucketCache::removeBucket() {
 
 void BucketCache::get(char* buf, unsigned int length, int64_t offset) {
   checkOffset(length, offset);
+  if (its_IoUring) its_IoUring->drainAll();
   its_file->pread(buf, length, offset);
 }
 void BucketCache::put(const char* buf, unsigned int length, int64_t offset) {
   checkOffset(length, offset);
+  if (its_IoUring) its_IoUring->drainAll();
   its_file->pwrite(buf, length, offset);
 }
 void BucketCache::checkOffset(unsigned int length, int64_t offset) const {
@@ -313,18 +325,29 @@ void BucketCache::getSlot(unsigned int bucketNr) {
 }
 
 void BucketCache::writeBucket(unsigned int slotNr) {
-  ///    cout << "write " << its_BucketNr[slotNr] << " " << slotNr;
-  its_WriteCallBack(its_Owner, its_Buffer, its_Cache[slotNr]);
-  its_file->pwrite(its_Buffer, its_BucketSize,
-                   its_StartOffset + int64_t(its_BucketNr[slotNr]) * its_BucketSize);
+  unsigned int bucketNr = its_BucketNr[slotNr];
+  int64_t offset = its_StartOffset + int64_t(bucketNr) * its_BucketSize;
+  if (BucketIoUring* ring = ensureIoUring()) {
+    unsigned int ringSlot = 0;
+    char* ringBuf = ring->acquireWriteSlot(bucketNr, ringSlot);
+    its_WriteCallBack(its_Owner, ringBuf, its_Cache[slotNr]);
+    ring->submitWriteSlot(ringSlot, bucketNr, offset, its_BucketSize);
+  } else {
+    its_WriteCallBack(its_Owner, its_Buffer, its_Cache[slotNr]);
+    its_file->pwrite(its_Buffer, its_BucketSize, offset);
+  }
   its_Dirty[slotNr] = 0;
   nwrite_p++;
 }
 void BucketCache::readBucket(unsigned int slotNr) {
-  ///    cout << "read " << its_BucketNr[slotNr] << " " << slotNr;
-  its_file->pread(its_Buffer, its_BucketSize,
-                  its_StartOffset + int64_t(its_BucketNr[slotNr]) * its_BucketSize);
-  its_Cache[slotNr] = its_ReadCallBack(its_Owner, its_Buffer);
+  unsigned int bucketNr = its_BucketNr[slotNr];
+  const char* rawBuf = its_Buffer;
+  if (BucketIoUring* ring = ensureIoUring()) {
+    rawBuf = ring->readBucket(bucketNr, its_StartOffset, its_CurNrOfBuckets, its_Buffer);
+  } else {
+    its_file->pread(its_Buffer, its_BucketSize, its_StartOffset + int64_t(bucketNr) * its_BucketSize);
+  }
+  its_Cache[slotNr] = its_ReadCallBack(its_Owner, rawBuf);
   nread_p++;
 }
 void BucketCache::initializeBuckets(unsigned int bucketNr) {

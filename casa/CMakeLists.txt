@@ -93,6 +93,7 @@ IO/BucketBase.cc
 IO/BucketBuffered.cc
 IO/BucketCache.cc
 IO/BucketFile.cc
+IO/BucketIoUring.cc
 IO/BucketMapped.cc
 IO/ByteIO.cc
 IO/ByteSink.cc
@@ -453,6 +454,7 @@ IO/BucketBase.h
 IO/BucketBuffered.h
 IO/BucketCache.h
 IO/BucketFile.h
+IO/BucketIoUring.h
 IO/BucketMapped.h
 IO/ByteIO.h
 IO/ByteSink.h
