@@ -333,6 +333,11 @@ class ArrayColumnBase : public TableColumn {
   // array slices. The functor performs the get or put operation.
   void handleSlices(const Vector<Vector<Slice>>& slices, BaseSlicesFunctor& functor,
                     const Slicer& slicer, const ArrayBase& array) const;
+
+ private:
+  void initFixedShapeCache();
+  bool hasFixedDirectShape_p = false;
+  IPosition fixedShape_p;
 };
 
 // <synopsis>
