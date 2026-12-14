@@ -238,6 +238,7 @@ class LockFile {
   // If <src>always==true</src>, no test on inspection interval is done,
   // so the inspect is always done.
   bool inspect(bool always = false);
+  bool inspectSlow(bool always);
 
   // Test if the file can be locked for read or write.
   bool canLock(FileLocker::LockType = FileLocker::Write);
@@ -344,6 +345,11 @@ inline int LockFile::lastError() const { return itsLocker.lastError(); }
 inline String LockFile::lastMessage() const { return itsLocker.lastMessage(); }
 inline const String& LockFile::name() const { return itsName; }
 inline const Block<int>& LockFile::reqIds() const { return itsReqId; }
+inline bool LockFile::inspect(bool always) {
+  if (!itsFileIO) return false;
+  if (!always && itsInterval > 0 && itsInspectCount++ < 1024) return false;
+  return inspectSlow(always);
+}
 
 }  // namespace casacore
 

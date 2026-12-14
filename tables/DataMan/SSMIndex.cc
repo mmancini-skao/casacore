@@ -208,6 +208,16 @@ int SSMIndex::deleteRow(rownr_t aRowNr) {
 void SSMIndex::recreate() { itsNUsed = 0; }
 
 unsigned int SSMIndex::getIndex(rownr_t aRowNumber, const String& colName) const {
+  unsigned int h = itsLastIndex;
+  if (h < itsNUsed) {
+    if (aRowNumber <= itsLastRow[h] && (h == 0 || aRowNumber > itsLastRow[h - 1])) {
+      return h;
+    }
+    if (h + 1 < itsNUsed && aRowNumber > itsLastRow[h] && aRowNumber <= itsLastRow[h + 1]) {
+      itsLastIndex = h + 1;
+      return h + 1;
+    }
+  }
   bool isFound;
   unsigned int anIndex = binarySearchBrackets(isFound, itsLastRow, aRowNumber, itsNUsed);
   if (anIndex >= itsNUsed) {
@@ -215,6 +225,7 @@ unsigned int SSMIndex::getIndex(rownr_t aRowNumber, const String& colName) const
                      String(std::to_string(aRowNumber)) + " in column " + colName + " of table " +
                      itsSSMPtr->table().tableName());
   }
+  itsLastIndex = anIndex;
   return anIndex;
 }
 

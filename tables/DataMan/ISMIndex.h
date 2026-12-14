@@ -132,6 +132,7 @@ class ISMIndex {
   // # Declare member variables.
   //  Number of entries used.
   unsigned int nused_p;
+  mutable unsigned int lastIndex_p;
   // Rownr index (i.e. row rows_p[i] starts in bucketNr_p[i]).
   Block<rownr_t> rows_p;
   // Corresponding bucket number.

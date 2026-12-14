@@ -29,7 +29,9 @@
 // # Includes
 #include <casacore/casa/aips.h>
 #include <casacore/casa/IO/BucketFile.h>
+#include <casacore/casa/IO/BucketIoUring.h>
 #include <casacore/casa/Containers/Block.h>
+#include <memory>
 #include <casacore/casa/OS/CanonicalConversion.h>
 
 // # Forward clarations
@@ -357,6 +359,9 @@ class BucketCache {
   unsigned int nread_p;
   unsigned int ninit_p;
   unsigned int nwrite_p;
+  std::unique_ptr<BucketIoUring> its_IoUring;
+  int its_IoUringFd = -2;
+  BucketIoUring* ensureIoUring();
 
   // Copy constructor is not possible.
   BucketCache(const BucketCache&);

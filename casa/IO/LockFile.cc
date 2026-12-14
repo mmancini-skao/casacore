@@ -199,27 +199,13 @@ bool LockFile::release(const MemoryIO* info) {
   return itsLocker.release();
 }
 
-bool LockFile::inspect(bool always) {
-  // # If no lock file, lock requests are not really handled.
-  if (!itsFileIO) {
-    return false;
-  }
-
+bool LockFile::inspectSlow(bool always) {
   if (!always) {
-    // # Only check elapsed time every n-th request (where n=25 at present),
-    // # as the elapsed time calculation is computationally expensive
-    if (itsInterval > 0 && itsInspectCount++ < 25) {
-      return false;
-    }
     itsInspectCount = 0;
-
-    // # Only inspect if time interval has passed.
     if (itsInterval > 0 && itsLastTime.age() < itsInterval) {
       return false;
     }
   }
-
-  // # Get the number of request id's and reset the time.
   unsigned int nr = getNrReqId();
   itsLastTime.now();
   return (nr > 0);

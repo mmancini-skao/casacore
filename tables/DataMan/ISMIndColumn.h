@@ -106,6 +106,8 @@ class ISMIndColumn : public ISMColumn {
   // Forbid assignment.
   ISMIndColumn& operator=(const ISMIndColumn&) = delete;
 
+  bool isIndirect() const override { return true; }
+
   // Add (newNrrow-oldNrrow) rows to the column.
   virtual void addRow(rownr_t newNrrow, rownr_t oldNrrow);
 

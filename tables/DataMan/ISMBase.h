@@ -168,7 +168,8 @@ class ISMBase : public DataManager {
   // Get the bucket containing the given row.
   // Also return the first and last row of that bucket.
   // The bucket object is created and deleted by the caching mechanism.
-  ISMBucket* getBucket(rownr_t rownr, rownr_t& bucketStartRow, rownr_t& bucketNrrow);
+  inline ISMBucket* getBucket(rownr_t rownr, rownr_t& bucketStartRow, rownr_t& bucketNrrow);
+  ISMBucket* getBucketSlow(rownr_t rownr, rownr_t& bucketStartRow, rownr_t& bucketNrrow);
 
   // Get the next bucket.
   // cursor=0 indicates the start of the iteration.
@@ -364,7 +365,21 @@ class ISMBase : public DataManager {
   unsigned int rownrSize_p;
   // A temporary read/write buffer (also for other classes).
   char* tempBuffer_p;
+  ISMBucket* lastBucket_p = nullptr;
+  rownr_t lastBucketStartRow_p = 0;
+  rownr_t lastBucketNrrow_p = 0;
 };
+
+inline ISMBucket* ISMBase::getBucket(rownr_t rownr, rownr_t& bucketStartRow,
+                                     rownr_t& bucketNrrow) {
+  if (lastBucket_p != nullptr && rownr >= lastBucketStartRow_p &&
+      rownr < lastBucketStartRow_p + lastBucketNrrow_p) {
+    bucketStartRow = lastBucketStartRow_p;
+    bucketNrrow = lastBucketNrrow_p;
+    return lastBucket_p;
+  }
+  return getBucketSlow(rownr, bucketStartRow, bucketNrrow);
+}
 
 inline unsigned int ISMBase::version() const { return version_p; }
 

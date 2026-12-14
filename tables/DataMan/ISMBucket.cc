@@ -37,6 +37,8 @@
 #include <casacore/casa/Arrays/Matrix.h>
 #include <casacore/casa/Exceptions/Error.h>
 #include <casacore/casa/iostream.h>
+#include <bit>
+#include <utility>
 
 namespace casacore {  // # NAMESPACE CASACORE - BEGIN
 
@@ -48,7 +50,8 @@ ISMBucket::ISMBucket(ISMBase* parent, const char* bucketStorage)
       indexLeng_p(0),
       rowIndex_p(parent->ncolumn(), static_cast<Block<rownr_t>*>(nullptr)),
       offIndex_p(parent->ncolumn(), static_cast<Block<unsigned int>*>(nullptr)),
-      indexUsed_p(parent->ncolumn(), (unsigned int)0) {
+      indexUsed_p(parent->ncolumn(), (unsigned int)0),
+      lastIndex_p(parent->ncolumn(), (unsigned int)0) {
   unsigned int nrcol = stmanPtr_p->ncolumn();
   for (unsigned int i = 0; i < nrcol; i++) {
     rowIndex_p[i] = new Block<rownr_t>;
@@ -91,6 +94,21 @@ void ISMBucket::copy(const ISMBucket& that) {
     }
   }
   memcpy(data_p, that.data_p, dataLeng_p);
+  lastIndex_p = 0;
+}
+
+void ISMBucket::swap(ISMBucket& that) {
+  std::swap(dataLeng_p, that.dataLeng_p);
+  std::swap(indexLeng_p, that.indexLeng_p);
+  std::swap(data_p, that.data_p);
+  unsigned int nrcol = stmanPtr_p->ncolumn();
+  for (unsigned int i = 0; i < nrcol; i++) {
+    std::swap(rowIndex_p[i], that.rowIndex_p[i]);
+    std::swap(offIndex_p[i], that.offIndex_p[i]);
+    std::swap(indexUsed_p[i], that.indexUsed_p[i]);
+  }
+  lastIndex_p = 0;
+  that.lastIndex_p = 0;
 }
 
 unsigned int& ISMBucket::getOffset(unsigned int colnr, rownr_t rownr) {
@@ -105,25 +123,41 @@ unsigned int& ISMBucket::getOffset(unsigned int colnr, rownr_t rownr) {
 
 unsigned int ISMBucket::getInterval(unsigned int colnr, rownr_t rownr, rownr_t bucketNrrow,
                                     rownr_t& start, rownr_t& end, unsigned int& offset) const {
-  Block<rownr_t>& rowIndex = *(rowIndex_p[colnr]);
+  const Block<rownr_t>& rowIndex = *(rowIndex_p[colnr]);
+  const Block<unsigned int>& offIndex = *(offIndex_p[colnr]);
+  const unsigned int nused = indexUsed_p[colnr];
+  if (nused > 0) {
+    const unsigned int last = nused - 1;
+    if (rownr >= rowIndex[last]) {
+      offset = offIndex[last];
+      start = rowIndex[last];
+      end = bucketNrrow - 1;
+      lastIndex_p[colnr] = last;
+      return (rownr == start) ? last : nused;
+    }
+    unsigned int h = lastIndex_p[colnr];
+    if (h < last && rowIndex[h] <= rownr) {
+      if (rownr >= rowIndex[h + 1] && h + 1 < last && rownr < rowIndex[h + 2]) {
+        lastIndex_p[colnr] = ++h;
+      }
+      if (rownr < rowIndex[h + 1]) {
+        offset = offIndex[h];
+        start = rowIndex[h];
+        end = rowIndex[h + 1] - 1;
+        return (rownr == start) ? h : h + 1;
+      }
+    }
+  }
   bool found;
-  unsigned int inx = binarySearchBrackets(found, rowIndex, rownr, indexUsed_p[colnr]);
+  unsigned int inx = binarySearchBrackets(found, rowIndex, rownr, nused);
   unsigned int index = inx;
-  // If no exact match, start of interval is previous index.
   if (!found) {
     inx--;
   }
-  offset = (*(offIndex_p[colnr]))[inx];
+  lastIndex_p[colnr] = inx;
+  offset = offIndex[inx];
   start = rowIndex[inx];
-  // End of interval is start of next interval, but it is the last
-  // row in the bucket if it is the last interval.
-  inx++;
-  if (inx == indexUsed_p[colnr]) {
-    end = bucketNrrow;
-  } else {
-    end = rowIndex[inx];
-  }
-  end--;
+  end = (++inx == nused ? bucketNrrow : rowIndex[inx]) - 1;
   return index;
 }
 
@@ -170,10 +204,23 @@ void ISMBucket::addData(unsigned int colnr, rownr_t rownr, unsigned int index, c
   DebugAssert((index == 0 || rowIndex[index - 1] < rownr) && (index <= nrused) &&
                   (index == nrused || rowIndex[index] >= rownr),
               AipsError);
-  // Extend blocks if needed.
+  // Extend blocks geometrically to avoid O(N^2) linear reallocations.
   if (offIndex.nelements() <= nrused) {
-    rowIndex.resize(nrused + 32);
-    offIndex.resize(nrused + 32);
+    unsigned int newCap = (nrused < 32) ? 64 : nrused * 2;
+    rowIndex.resize(newCap);
+    offIndex.resize(newCap);
+  }
+  if (index == nrused) {
+    AlwaysAssert(dataLeng_p + leng + indexLeng_p + uIntSize_p + rownrSize_p <=
+                     stmanPtr_p->bucketSize(),
+                 AipsError);
+    rowIndex[nrused] = rownr;
+    offIndex[nrused] = dataLeng_p;
+    memcpy(data_p + dataLeng_p, data, leng);
+    dataLeng_p += leng;
+    indexLeng_p += uIntSize_p + rownrSize_p;
+    indexUsed_p[colnr] = nrused + 1;
+    return;
   }
   // Increment row if the same row is being added.
   if (index < nrused && rownr == rowIndex[index]) {
@@ -297,14 +344,23 @@ void ISMBucket::write(char* bucketStorage) const {
   // Copy the data.
   memcpy(bucketStorage + uIntSize_p, data_p, dataLeng_p);
   // Write the index.
+  const bool nativeLE = (std::endian::native == std::endian::little) &&
+                        !stmanPtr_p->asBigEndian() && (uIntSize_p == sizeof(uint32_t));
   for (unsigned int i = 0; i < nrcol; i++) {
     offset += writeuInt(bucketStorage + offset, &(indexUsed_p[i]), 1);
     unsigned int nr = indexUsed_p[i];
     if (use32) {
-      unsigned int tmp32;
-      for (unsigned int j = 0; j < nr; ++j) {
-        tmp32 = (*rowIndex_p[i])[j];
-        offset += writeuInt(bucketStorage + offset, &tmp32, 1);
+      if (nativeLE) {
+        const rownr_t* rptr = rowIndex_p[i]->storage();
+        for (unsigned int j = 0; j < nr; ++j, offset += sizeof(uint32_t)) {
+          uint32_t tmp32 = static_cast<uint32_t>(rptr[j]);
+          memcpy(bucketStorage + offset, &tmp32, sizeof(uint32_t));
+        }
+      } else {
+        for (unsigned int j = 0; j < nr; ++j) {
+          unsigned int tmp32 = (*rowIndex_p[i])[j];
+          offset += writeuInt(bucketStorage + offset, &tmp32, 1);
+        }
       }
     } else {
       offset += writeRownr(bucketStorage + offset, rowIndex_p[i]->storage(), nr);
@@ -339,7 +395,8 @@ void ISMBucket::read(const char* bucketStorage) {
   memcpy(data_p, bucketStorage + uIntSize_p, dataLeng_p);
   // Read the index.
   // Calculate length of index always with full rownr length.
-  unsigned int rownr32;
+  const bool nativeLE = (std::endian::native == std::endian::little) &&
+                        !stmanPtr_p->asBigEndian() && (uIntSize_p == sizeof(uint32_t));
   for (unsigned int i = 0; i < nrcol; i++) {
     offset += readuInt(&(indexUsed_p[i]), bucketStorage + offset, 1);
     indexLeng_p += uIntSize_p;
@@ -347,15 +404,26 @@ void ISMBucket::read(const char* bucketStorage) {
     rowIndex_p[i]->resize(nr);
     offIndex_p[i]->resize(nr);
     if (use32) {
-      for (unsigned int j = 0; j < nr; ++j) {
-        offset += readuInt(&rownr32, bucketStorage + offset, 1);
-        (*rowIndex_p[i])[j] = rownr32;
+      if (nativeLE) {
+        rownr_t* rptr = rowIndex_p[i]->storage();
+        for (unsigned int j = 0; j < nr; ++j, offset += sizeof(uint32_t)) {
+          uint32_t r32;
+          memcpy(&r32, bucketStorage + offset, sizeof(uint32_t));
+          rptr[j] = r32;
+        }
+      } else {
+        for (unsigned int j = 0; j < nr; ++j) {
+          unsigned int rownr32;
+          offset += readuInt(&rownr32, bucketStorage + offset, 1);
+          (*rowIndex_p[i])[j] = rownr32;
+        }
       }
     } else {
       offset += readRownr(rowIndex_p[i]->storage(), bucketStorage + offset, nr);
     }
     offset += readuInt(offIndex_p[i]->storage(), bucketStorage + offset, nr);
     indexLeng_p += nr * (uIntSize_p + rownrSize_p);
+    lastIndex_p[i] = 0;
   }
 }
 

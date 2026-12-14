@@ -331,6 +331,8 @@ class ArrayColumnBase : public TableColumn {
 
   // A common function used by all functions that can get or put irregular
   // array slices. The functor performs the get or put operation.
+  // A common function used by all functions that can get or put irregular
+  // array slices. The functor performs the get or put operation.
   void handleSlices(const Vector<Vector<Slice>>& slices, BaseSlicesFunctor& functor,
                     const Slicer& slicer, const ArrayBase& array) const;
 };
