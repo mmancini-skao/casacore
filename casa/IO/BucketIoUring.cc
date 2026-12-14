@@ -18,6 +18,7 @@
 
 #include <casacore/casa/IO/BucketIoUring.h>
 #include <casacore/casa/Exceptions/Error.h>
+#include <casacore/casa/System/AipsrcValue.h>
 
 #include <algorithm>
 #include <atomic>
@@ -51,8 +52,19 @@ std::unique_ptr<BucketIoUring> BucketIoUring::create(int fd, unsigned int bucket
   if (const char* env = std::getenv("CASACORE_IO_URING")) {
     if (env[0] == '0' && env[1] == '\0') return nullptr;
   }
-  writeSlots = std::min(writeSlots, std::max(2U, static_cast<unsigned int>((32ULL << 20) / bucketSize)));
-  readSlots = std::min(readSlots, std::max(2U, static_cast<unsigned int>((16ULL << 20) / bucketSize)));
+  bool enable = true;
+  AipsrcValue<bool>::find(enable, "io.uring.enable", true);
+  if (!enable) return nullptr;
+  int cfgWrite = static_cast<int>(writeSlots);
+  int cfgRead = static_cast<int>(readSlots);
+  AipsrcValue<int>::find(cfgWrite, "io.uring.writeslots", cfgWrite);
+  AipsrcValue<int>::find(cfgRead, "io.uring.readslots", cfgRead);
+  writeSlots = std::clamp(
+      static_cast<unsigned int>(std::max(cfgWrite, 2)), 2U,
+      std::max(2U, static_cast<unsigned int>((32ULL << 20) / bucketSize)));
+  readSlots = std::min(
+      static_cast<unsigned int>(std::max(cfgRead, 0)),
+      std::max(2U, static_cast<unsigned int>((16ULL << 20) / bucketSize)));
   std::unique_ptr<BucketIoUring> ring(new BucketIoUring(fd, bucketSize, writeSlots, readSlots));
   unsigned int entries = 1;
   while (entries < writeSlots + readSlots + 8) entries <<= 1;
