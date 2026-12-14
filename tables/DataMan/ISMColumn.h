@@ -320,6 +320,8 @@ class ISMColumn : public StManColumnBase {
   void storeLastPutValue(const void* value);
   template <typename T>
   void putScalarValue(rownr_t rownr, const T* value);
+  template <typename Fn>
+  void forEachInterval(rownr_t nrrow, Fn&& fn);
 
   // Handle a String in copying to/from external format.
   // <group>

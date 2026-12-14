@@ -41,36 +41,13 @@ namespace casacore {  // # NAMESPACE CASACORE - BEGIN
 ArrayColumnBase::ArrayColumnBase() : TableColumn() {}
 
 ArrayColumnBase::ArrayColumnBase(const Table& tab, const String& columnName)
-    : TableColumn(tab, columnName) {
-  initFixedShapeCache();
-}
+    : TableColumn(tab, columnName) {}
 
-ArrayColumnBase::ArrayColumnBase(const TableColumn& column) : TableColumn(column) {
-  initFixedShapeCache();
-}
+ArrayColumnBase::ArrayColumnBase(const TableColumn& column) : TableColumn(column) {}
 
-ArrayColumnBase::ArrayColumnBase(const ArrayColumnBase& that)
-    : TableColumn(that),
-      hasFixedDirectShape_p(that.hasFixedDirectShape_p),
-      fixedShape_p(that.fixedShape_p) {}
+ArrayColumnBase::ArrayColumnBase(const ArrayColumnBase& that) : TableColumn(that) {}
 
-void ArrayColumnBase::reference(const ArrayColumnBase& that) {
-  TableColumn::reference(that);
-  hasFixedDirectShape_p = that.hasFixedDirectShape_p;
-  fixedShape_p = that.fixedShape_p;
-}
-
-void ArrayColumnBase::initFixedShapeCache() {
-  hasFixedDirectShape_p = false;
-  if (!isNull() && !canChangeShape_p &&
-      (baseColPtr_p->columnDesc().options() & ColumnDesc::Direct) != 0) {
-    IPosition colShp = baseColPtr_p->shapeColumn();
-    if (!colShp.empty()) {
-      fixedShape_p = colShp;
-      hasFixedDirectShape_p = true;
-    }
-  }
-}
+void ArrayColumnBase::reference(const ArrayColumnBase& that) { TableColumn::reference(that); }
 
 ArrayColumnBase::~ArrayColumnBase() {}
 
@@ -103,15 +80,9 @@ void ArrayColumnBase::adaptShape(const IPosition& shp, ArrayBase& arr, bool resi
 
 void ArrayColumnBase::acbGet(rownr_t rownr, ArrayBase& arr, bool resize) const {
   TABLECOLUMNCHECKROW(rownr);
-  if (hasFixedDirectShape_p) {
-    if (!fixedShape_p.isEqual(arr.shape())) {
-      adaptShape(fixedShape_p, arr, resize, rownr, "ArrayColumn::get");
-    }
-  } else {
-    const IPosition shp = shape(rownr);
-    if (!shp.isEqual(arr.shape())) {
-      adaptShape(shp, arr, resize, rownr, "ArrayColumn::get");
-    }
+  const IPosition shp = shape(rownr);
+  if (!shp.isEqual(arr.shape())) {
+    adaptShape(shp, arr, resize, rownr, "ArrayColumn::get");
   }
   baseColPtr_p->getArray(rownr, arr);
 }
@@ -298,11 +269,7 @@ void ArrayColumnBase::setShape(rownr_t rownr, const IPosition& shape, const IPos
 void ArrayColumnBase::acbPut(rownr_t rownr, const ArrayBase& arr) {
   checkWritable();
   TABLECOLUMNCHECKROW(rownr);
-  if (hasFixedDirectShape_p) {
-    if (!fixedShape_p.isEqual(arr.shape())) {
-      checkShape(fixedShape_p, arr.shape(), true, rownr, "ArrayColumn::put");
-    }
-  } else if (!isDefined(rownr)) {
+  if (!isDefined(rownr)) {
     baseColPtr_p->setShape(rownr, arr.shape());
   } else {
     const IPosition shp = baseColPtr_p->shape(rownr);
